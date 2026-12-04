@@ -13,9 +13,9 @@ import { pdfDocumento, Formato } from "../pdf/impresa";
 /*
  * Las rutas.
  *
- * Tres niveles de acceso: público (solo salud), llave de aplicación (lo que usan
- * Patiolo y los demás programas) y llave de administración (crear aplicaciones y
- * cargar material sensible).
+ * Tres niveles de acceso, todos con usuario y llave en HTTP Basic: público (solo
+ * salud), el usuario de una aplicación —lo que usan Patiolo y los demás programas—
+ * y el usuario `admin`, para crear aplicaciones y cargar material sensible.
  *
  * Cargar un certificado es de administración a propósito: una aplicación comprometida
  * no debería poder reemplazar la firma electrónica de un contribuyente.
@@ -76,15 +76,32 @@ ruta("POST", "/emisores/:rut/activo", "admin", async ({ params, cuerpo }) =>
 
 ruta("GET", "/apps", "admin", async () => ({ apps: await listarApps() }));
 
+/*
+ * Al crear o renovar se devuelve además `credencial`, que es el `usuario:llave`
+ * listo para pegar donde haga falta. No es un dato nuevo —son los dos campos de
+ * arriba con dos puntos en medio—; es para que nadie los junte a mano y se le
+ * cuele un espacio.
+ */
+const credencial = (usuario: string, llave: string) => `${usuario}:${llave}`;
+
 ruta("POST", "/apps", "admin", async ({ cuerpo }) => comoHttp(async () => {
-  const { app, llave } = await crearApp(String(cuerpo.nombre || ""), Array.isArray(cuerpo.emisores) ? cuerpo.emisores : []);
-  return { ...app, llave, aviso: "Guarda esta llave ahora: no se vuelve a mostrar." };
+  const { app, llave } = await crearApp(
+    String(cuerpo.nombre || ""), String(cuerpo.usuario || ""),
+    Array.isArray(cuerpo.emisores) ? cuerpo.emisores : [],
+  );
+  return {
+    ...app, llave, credencial: credencial(app.usuario, llave),
+    aviso: "Guarda esta llave ahora: no se vuelve a mostrar.",
+  };
 }));
 
-ruta("POST", "/apps/:id/llave", "admin", async ({ params }) => comoHttp(async () => ({
-  llave: await renovarLlave(params.id),
-  aviso: "La llave anterior dejó de servir. Guarda esta ahora: no se vuelve a mostrar.",
-})));
+ruta("POST", "/apps/:id/llave", "admin", async ({ params }) => comoHttp(async () => {
+  const { usuario, llave } = await renovarLlave(params.id);
+  return {
+    usuario, llave, credencial: credencial(usuario, llave),
+    aviso: "La llave anterior dejó de servir. Guarda esta ahora: no se vuelve a mostrar.",
+  };
+}));
 
 ruta("POST", "/apps/:id/activo", "admin", async ({ params, cuerpo }) => comoHttp(async () => {
   await activarApp(params.id, cuerpo.activo === true);

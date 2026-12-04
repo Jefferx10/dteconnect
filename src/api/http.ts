@@ -1,6 +1,6 @@
 import { IncomingMessage, ServerResponse } from "node:http";
 import { timingSafeEqual, createHash } from "node:crypto";
-import { App, appDeLlave, appPuedeCon } from "../almacen/apps";
+import { App, appDeCredenciales, appPuedeCon } from "../almacen/apps";
 
 /*
  * Un enrutador mínimo sobre el http de Node.
@@ -15,7 +15,7 @@ export class ErrorHttp extends Error {
   constructor(public codigo: number, mensaje: string) { super(mensaje); this.name = "ErrorHttp"; }
 }
 export const malaPeticion = (m: string) => new ErrorHttp(400, m);
-export const noAutorizado = (m = "Llave de API inválida o inactiva.") => new ErrorHttp(401, m);
+export const noAutorizado = (m = "Usuario o llave inválidos, o la aplicación está desactivada.") => new ErrorHttp(401, m);
 export const prohibido = (m: string) => new ErrorHttp(403, m);
 export const noEncontrado = (m = "No existe.") => new ErrorHttp(404, m);
 
@@ -33,10 +33,10 @@ type Manejador = (c: Contexto) => Promise<unknown>;
 /**
  * Quién puede entrar por cada ruta.
  *
- *  publica  nadie necesita llave (solo /salud)
- *  app      llave de una aplicación: emitir y consultar lo emitido
- *  lectura  llave de aplicación o de administración: consultar emisores
- *  admin    solo la llave de administración: cargar certificados, CAF y llaves
+ *  publica  nadie necesita credenciales (solo /salud)
+ *  app      el usuario de una aplicación: emitir y consultar lo emitido
+ *  lectura  usuario de aplicación o admin: consultar emisores
+ *  admin    solo el usuario admin: cargar certificados, CAF y crear aplicaciones
  */
 type Guardia = "publica" | "app" | "lectura" | "admin";
 
@@ -80,7 +80,8 @@ async function leerCuerpo(req: IncomingMessage): Promise<any> {
 }
 
 /** Compara la llave de administración sin filtrar cuánto coincide. */
-function esAdmin(llave: string): boolean {
+function esAdmin(usuario: string, llave: string): boolean {
+  if (usuario !== "admin") return false;
   const esperada = process.env.DTE_LLAVE_ADMIN || "";
   if (esperada.length < 24) return false; // sin llave configurada, no hay administración
   const a = createHash("sha256").update(llave).digest();
@@ -88,10 +89,26 @@ function esAdmin(llave: string): boolean {
   return timingSafeEqual(a, b);
 }
 
-const llaveDe = (req: IncomingMessage): string => {
+/*
+ * Las credenciales llegan como HTTP Basic: usuario y llave, separados por dos
+ * puntos y en base64.
+ *
+ * Basic y no un encabezado inventado porque lo entiende todo: `curl -u`, cualquier
+ * cliente HTTP, cualquier lenguaje. El usuario identifica —se puede escribir en la
+ * bitácora y en los errores— y la llave es el secreto. Para administrar, el usuario
+ * es `admin` y la llave es DTE_LLAVE_ADMIN.
+ *
+ * Esto va sobre TLS siempre: en claro, Basic es el usuario y la llave a la vista.
+ * Por eso el único puerto que se publica es el del proxy, que habla HTTPS.
+ */
+function credencialesDe(req: IncomingMessage): { usuario: string; llave: string } {
   const h = String(req.headers.authorization || "");
-  return h.startsWith("Bearer ") ? h.slice(7).trim() : "";
-};
+  if (!h.startsWith("Basic ")) return { usuario: "", llave: "" };
+  const texto = Buffer.from(h.slice(6).trim(), "base64").toString("utf8");
+  const corte = texto.indexOf(":");
+  if (corte < 0) return { usuario: "", llave: "" };
+  return { usuario: texto.slice(0, corte).trim().toLowerCase(), llave: texto.slice(corte + 1).trim() };
+}
 
 export async function atender(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url || "/", "http://local");
@@ -104,8 +121,10 @@ export async function atender(req: IncomingMessage, res: ServerResponse): Promis
 
     const c: Contexto = { req, res, params, consulta: url.searchParams, cuerpo: {} };
 
-    if (r.guardia === "admin" && !esAdmin(llaveDe(req))) {
-      throw noAutorizado("Esta operación requiere la llave de administración.");
+    const cred = credencialesDe(req);
+
+    if (r.guardia === "admin" && !esAdmin(cred.usuario, cred.llave)) {
+      throw noAutorizado("Esta operación requiere el usuario admin y la llave de administración.");
     }
     if (r.guardia === "app" || r.guardia === "lectura") {
       /*
@@ -119,9 +138,9 @@ export async function atender(req: IncomingMessage, res: ServerResponse): Promis
        * pueden crear aplicaciones, así que quien la tenga obtiene una llave de
        * aplicación cuando quiera. Negarla sería apariencia de control, no control.
        */
-      const app = await appDeLlave(llaveDe(req));
+      const app = await appDeCredenciales(cred.usuario, cred.llave);
       if (!app) {
-        if (r.guardia !== "lectura" || !esAdmin(llaveDe(req))) throw noAutorizado();
+        if (r.guardia !== "lectura" || !esAdmin(cred.usuario, cred.llave)) throw noAutorizado();
         // Administración: no hay aplicación, y las rutas de lectura no la necesitan.
       } else {
         c.app = app;

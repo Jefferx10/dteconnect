@@ -39,11 +39,58 @@ son los contadores de folios.
 | | Para qué | Quién la tiene |
 |---|---|---|
 | `DTE_LLAVE_MAESTRA` | Cifra certificados y CAF en la base | Solo el servidor, y un respaldo aparte |
-| `DTE_LLAVE_ADMIN` | Dar de alta emisores, cargar certificados y CAF | Solo tú |
-| Llave de aplicación | Emitir y consultar | Patiolo y cada programa, una distinta |
+| `DTE_LLAVE_ADMIN` | Dar de alta emisores, cargar certificados y CAF | Solo tú, con el usuario `admin` |
+| Usuario + llave de aplicación | Emitir y consultar | Patiolo y cada programa, uno distinto |
 
-La llave de una aplicación se muestra **una sola vez**, al crearla. No se guarda en
-claro: en la base queda solo su hash.
+La llave de una aplicación se muestra **una sola vez**, al crearla o al renovarla.
+No se guarda en claro: en la base queda solo su hash.
+
+## Cómo se entra
+
+Usuario y llave en HTTP Basic, siempre sobre TLS:
+
+```bash
+# dar de alta una aplicación (usuario admin + DTE_LLAVE_ADMIN)
+curl -u admin:$DTE_LLAVE_ADMIN -X POST https://TU_DOMINIO/apps \
+  -H "Content-Type: application/json" \
+  -d '{"nombre":"Patiolo","usuario":"patiolo"}'
+# → { "usuario":"patiolo", "llave":"dte_…", "credencial":"patiolo:dte_…" }
+
+# y desde ahí, esa aplicación
+curl -u patiolo:dte_… https://TU_DOMINIO/documentos
+```
+
+El usuario identifica y la llave es el secreto. Separarlos permite nombrar una
+aplicación en la bitácora o en un error sin decir nada comprometedor, y renovarle
+la llave sin que deje de ser la misma aplicación:
+
+```bash
+curl -u admin:$DTE_LLAVE_ADMIN -X POST https://TU_DOMINIO/apps/1/llave
+```
+
+## Qué emite hoy
+
+Facturas (33) y facturas exentas (34). Pedir cualquier otro tipo se rechaza **antes
+de tomar un folio**, diciendo por qué: las boletas (39 y 41) necesitan un
+`<EnvioBOLETA>` con su reporte de consumo de folios, que todavía no está; las notas
+de crédito y débito (56 y 61) están escritas pero nunca se probaron contra el SII.
+
+Ese cerrojo no es burocracia. El `<Documento>` de una boleta se arma perfectamente
+bien, así que sin él una boleta tomaba un folio real y recién después se mandaba en
+el sobre equivocado — y un folio entregado no vuelve al rango.
+
+## Pruebas
+
+Necesitan una base de pruebas, porque lo que se prueba es cómo se comporta el
+servicio con datos reales y no una imitación:
+
+```bash
+DATABASE_URL=postgres://dte@localhost/dte_pruebas \
+DTE_LLAVE_ADMIN=$(openssl rand -base64 36) \
+DTE_LLAVE_MAESTRA=$(openssl rand -base64 48) npm run prueba
+```
+
+Borran la tabla de aplicaciones: no se apuntan a producción.
 
 ## Qué hay adentro
 

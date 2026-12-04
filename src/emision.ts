@@ -78,6 +78,27 @@ const hoyChile = (): string =>
   new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago", year: "numeric", month: "2-digit", day: "2-digit" })
     .format(new Date());
 
+/*
+ * Los tipos de documento que este servicio sabe emitir hoy.
+ *
+ * No es una lista de intenciones: lo que no esté acá se rechaza antes de tocar el
+ * rango de folios. Hace falta porque el <Documento> se arma igual de bien para una
+ * boleta que para una factura, pero el sobre es un <EnvioDTE>, y las boletas van en
+ * un <EnvioBOLETA> a otra dirección. Sin este cerrojo, pedir una boleta tomaba un
+ * folio real y lo mandaba al lugar equivocado — y un folio entregado no vuelve al
+ * rango, así que el daño quedaba hecho.
+ *
+ * Cuando el <EnvioBOLETA> esté, esto crece en dos números y en nada más.
+ */
+const EMITIBLES = new Set([33, 34]);
+
+const PORQUE_NO: Record<number, string> = {
+  39: "las boletas viajan en un <EnvioBOLETA>, con su reporte de consumo de folios, y eso todavía no está implementado",
+  41: "las boletas exentas viajan en un <EnvioBOLETA>, con su reporte de consumo de folios, y eso todavía no está implementado",
+  56: "las notas de débito están escritas pero nunca se han probado contra el SII",
+  61: "las notas de crédito están escritas pero nunca se han probado contra el SII",
+};
+
 /**
  * Todo lo que se puede rechazar sin gastar un folio.
  *
@@ -86,6 +107,12 @@ const hoyChile = (): string =>
  * tocar el rango real.
  */
 function validar(p: PeticionEmision): { fecha: string; total: number } {
+  const tipo = Number(p.tipo);
+  if (!EMITIBLES.has(tipo)) {
+    throw new ErrorDatos(PORQUE_NO[tipo]
+      ? `Este servicio todavía no emite documentos tipo ${tipo}: ${PORQUE_NO[tipo]}.`
+      : `Tipo de documento ${p.tipo ?? "(vacío)"} desconocido. Hoy se emiten facturas (33) y facturas exentas (34).`);
+  }
   if (!rutValido(p.receptor?.rut || "")) throw new ErrorDatos(`El RUT del receptor (${p.receptor?.rut ?? "vacío"}) no es válido.`);
   if (!String(p.receptor?.razon || "").trim()) throw new ErrorDatos("Falta la razón social del receptor.");
   if (!Array.isArray(p.lineas) || !p.lineas.length) throw new ErrorDatos("El documento no tiene líneas de detalle.");

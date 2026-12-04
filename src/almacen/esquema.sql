@@ -144,6 +144,14 @@ create table if not exists apps (
   ultimo_uso   timestamptz
 );
 
+-- El usuario con el que entra cada aplicación. La llave sigue siendo el secreto;
+-- el usuario es la identidad: se puede nombrar en la bitácora y en un error sin
+-- decir nada comprometedor, y permite cambiar la llave sin cambiar quién es.
+alter table apps add column if not exists usuario text;
+update apps set usuario = 'app' || id where usuario is null;
+alter table apps alter column usuario set not null;
+create unique index if not exists apps_usuario_uniq on apps (lower(usuario));
+
 -- ------------------------------------------------------------- bitácora
 
 -- Qué pidió cada aplicación y cómo le fue. Sirve para la etapa de

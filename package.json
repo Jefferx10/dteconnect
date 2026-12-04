@@ -11,7 +11,7 @@
     "build": "tsc && node -e \"const f=require('fs');f.mkdirSync('lib/almacen',{recursive:true});f.copyFileSync('src/almacen/esquema.sql','lib/almacen/esquema.sql')\"",
     "dev": "tsc --watch",
     "start": "node lib/index.js",
-    "prueba": "node --test lib/pruebas/"
+    "prueba": "node --test \"lib/pruebas/*.test.js\""
   },
   "dependencies": {
     "bwip-js": "^4.11.4",
