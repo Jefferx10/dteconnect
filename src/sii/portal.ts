@@ -212,8 +212,10 @@ export async function solicitarFolios(
 
   const rango = rangoDe(r.cuerpo);
   if (!rango) {
-    throw new Error("El SII no devolvió el rango de folios asignado. "
-      + "Puede que el emisor no tenga autorizado ese tipo de documento, o que haya alcanzado su tope de folios.");
+    throw new ErrorPortal(
+      "El SII no devolvió el rango de folios asignado. "
+      + "Puede que el emisor no tenga autorizado ese tipo de documento, o que haya alcanzado su tope de folios.",
+      "el rango asignado", r.cuerpo);
   }
   return { tipo, desde: rango.desde, hasta: rango.hasta, fecha: rango.fecha || hoySii() };
 }
@@ -258,8 +260,9 @@ export async function descargarCaf(s: Sesion, rut: string, r: Rango): Promise<st
   const xml = resp.cuerpo.trim();
   if (!xml.includes("<AUTORIZACION>") || !xml.includes("<CAF")) {
     const porque = reclamoDelSii(resp.cuerpo);
-    throw new Error("El SII no entregó el archivo del CAF."
-      + (porque ? ` Dice: "${porque}"` : ` Respondió ${resp.codigo} con ${xml.length} bytes que no son un CAF.`));
+    throw new ErrorPortal("El SII no entregó el archivo del CAF."
+      + (porque ? ` Dice: "${porque}"` : ` Respondió ${resp.codigo} con ${xml.length} bytes que no son un CAF.`),
+    "la descarga del CAF", resp.cuerpo);
   }
   return xml;
 }
@@ -274,9 +277,26 @@ export async function pedirFolios(
   return { rango, xml };
 }
 
+/**
+ * Una falla en el portal, con la página que la provocó.
+ *
+ * El SII no documenta estos formularios y los cambia sin avisar: el día que un paso
+ * deje de andar, lo que hace falta para arreglarlo es el HTML que contestó, no el
+ * mensaje. Viaja con el error y lo guarda quien sí puede escribir en la base —acá
+ * no, porque este directorio no depende de la base ni del servidor, y que siga así
+ * es lo que permite probar el núcleo sin levantar nada.
+ */
+export class ErrorPortal extends Error {
+  constructor(mensaje: string, public paso: string, public pagina: string) {
+    super(mensaje);
+    this.name = "ErrorPortal";
+  }
+}
+
 function exigirPagina(r: Respuesta, que: string): void {
-  if (r.codigo >= 400) throw new Error(`El SII respondió ${r.codigo} al pedir ${que}.`);
+  const falla = (m: string): never => { throw new ErrorPortal(m, que, r.cuerpo); };
+  if (r.codigo >= 400) falla(`El SII respondió ${r.codigo} al pedir ${que}.`);
   const porque = reclamoDelSii(r.cuerpo);
-  if (porque) throw new Error(`El SII no dejó seguir en ${que}: "${porque}"`);
-  if (r.cuerpo.trim().length < 50) throw new Error(`El SII devolvió una página vacía en ${que}.`);
+  if (porque) falla(`El SII no dejó seguir en ${que}: "${porque}"`);
+  if (r.cuerpo.trim().length < 50) falla(`El SII devolvió una página vacía en ${que}.`);
 }

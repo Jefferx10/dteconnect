@@ -1,7 +1,7 @@
 import { verEmisor, certificadoDe, cargarCaf } from "./almacen/emisores";
 import { anotar } from "./almacen/db";
 import { ErrorDatos, NoExiste } from "./almacen/errores";
-import { pedirFolios, descargarCaf, entrar, Rango } from "./sii/portal";
+import { pedirFolios, descargarCaf, entrar, ErrorPortal, Rango } from "./sii/portal";
 import { Certificado } from "./sii/cert";
 import { Ambiente } from "./sii/transporte";
 import { rutPlano } from "./sii/caf";
@@ -73,6 +73,20 @@ const REAL: Portal = {
  */
 const enCurso = new Map<string, Promise<unknown>>();
 
+/**
+ * Deja en la bitácora la página con la que el SII cortó el paso.
+ *
+ * Detrás de DTE_PORTAL_DEBUG porque esas páginas llevan el RUT y los rangos: sirven
+ * el día que algo se rompe y no hacen falta el resto del tiempo.
+ */
+async function anotarFalla(e: unknown, emisor: string, quien: string): Promise<void> {
+  if (!(e instanceof ErrorPortal) || process.env.DTE_PORTAL_DEBUG !== "1") return;
+  await anotar("portal.falla", {
+    app: quien, emisor, ok: false,
+    detalle: `${e.paso}: ${e.message}\n${e.pagina.slice(0, 3500)}`,
+  }).catch(() => undefined);
+}
+
 async function unoALaVez<T>(rut: string, trabajo: () => Promise<T>): Promise<T> {
   while (enCurso.has(rut)) await enCurso.get(rut)!.catch(() => undefined);
   const p = trabajo();
@@ -99,7 +113,8 @@ export async function pedir(
   const { r, e, cert } = await listo(rut);
 
   return unoALaVez(r, async () => {
-    const { rango, xml } = await portal.pedir(cert, e.ambiente, r, tipo, cantidad);
+    const { rango, xml } = await portal.pedir(cert, e.ambiente, r, tipo, cantidad)
+      .catch(async (x) => { await anotarFalla(x, r, quien); throw x; });
     return repartir(r, rango, xml, destino, quien, "folios.pedir");
   });
 }
@@ -120,7 +135,8 @@ export async function descargar(
   }
 
   return unoALaVez(r, async () => {
-    const xml = await portal.bajar(cert, e.ambiente, r, rango);
+    const xml = await portal.bajar(cert, e.ambiente, r, rango)
+      .catch(async (x) => { await anotarFalla(x, r, quien); throw x; });
     return repartir(r, rango, xml, destino, quien, "folios.descargar");
   });
 }
