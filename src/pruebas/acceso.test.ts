@@ -27,8 +27,15 @@ const ADMIN = process.env.DTE_LLAVE_ADMIN || "";
 
 const basic = (u: string, l: string) => "Basic " + Buffer.from(`${u}:${l}`).toString("base64");
 
-async function pedir(camino: string, auth?: string): Promise<{ codigo: number; cuerpo: any }> {
-  const r = await fetch(base + camino, { headers: auth ? { Authorization: auth } : {} });
+async function pedir(camino: string, auth?: string, cuerpo?: unknown): Promise<{ codigo: number; cuerpo: any }> {
+  const r = await fetch(base + camino, {
+    method: cuerpo === undefined ? "GET" : "POST",
+    headers: {
+      ...(auth ? { Authorization: auth } : {}),
+      ...(cuerpo === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    body: cuerpo === undefined ? undefined : JSON.stringify(cuerpo),
+  });
   return { codigo: r.status, cuerpo: await r.json().catch(() => ({})) };
 }
 
@@ -124,4 +131,55 @@ test("renovar la llave conserva el usuario y bota la anterior", async () => {
   assert.equal((await pedir("/documentos", basic("patiolo", llave))).codigo, 401);
   assert.equal((await pedir("/documentos", basic("patiolo", nueva.llave))).codigo, 200);
   llave = nueva.llave;
+});
+
+/*
+ * Los permisos.
+ *
+ * El caso que importa es el de Odoo: una llave que pueda pedir folios y que NO
+ * pueda emitir. Si emitir no estuviera detrás de un permiso, cualquier programa con
+ * llave podría emitir documentos tributarios a nombre de cualquiera de los emisores
+ * cargados, que es exactamente lo que se quería evitar al separar el servicio.
+ */
+test("una llave sin permisos declarados conserva los de antes", async () => {
+  // Patiolo se creó antes de que existiera la columna: tiene la lista vacía y
+  // sigue pudiendo emitir y consultar. Si vacío significara "ninguno", el día que
+  // se agregó esta columna Patiolo habría dejado de facturar.
+  const r = await pedir("/documentos", basic("patiolo", llave), { tipo: 33 });
+  assert.notEqual(r.codigo, 403, JSON.stringify(r.cuerpo));
+  assert.equal(r.codigo, 400, "debería quejarse del emisor que falta, no del permiso");
+});
+
+test("pero no hereda los permisos nuevos: pedir folios hay que darlo", async () => {
+  const r = await pedir("/emisores/76086428-5/folios", basic("patiolo", llave), { tipo: 33, cantidad: 10 });
+  assert.equal(r.codigo, 403);
+  assert.match(r.cuerpo.error, /permiso "folios"/);
+});
+
+test("una llave solo para folios no puede emitir", async () => {
+  const { llave: lo } = await crearApp("Odoo", "odoo", [], ["folios"]);
+  const r = await pedir("/documentos", basic("odoo", lo), { emisor: "76086428-5", lineas: [] });
+  assert.equal(r.codigo, 403);
+  assert.match(r.cuerpo.error, /permiso "emitir"/);
+});
+
+test("y tampoco consultar lo que otros emitieron", async () => {
+  const lo = (await consulta<{ id: string }>("select id from apps where usuario = 'odoo'"))[0];
+  const nueva = await renovarLlave(String(lo.id));
+  const r = await pedir("/documentos", basic("odoo", nueva.llave));
+  assert.equal(r.codigo, 403);
+  assert.match(r.cuerpo.error, /permiso "consultar"/);
+});
+
+test("sí puede pedir folios: pasa el guardia y falla por otra cosa", async () => {
+  const lo = (await consulta<{ id: string }>("select id from apps where usuario = 'odoo'"))[0];
+  const nueva = await renovarLlave(String(lo.id));
+  const r = await pedir("/emisores/77999999-9/folios", basic("odoo", nueva.llave), { tipo: 33, cantidad: 10 });
+  assert.notEqual(r.codigo, 401);
+  assert.notEqual(r.codigo, 403);
+  assert.equal(r.codigo, 404, "el permiso está; lo que falta es el emisor");
+});
+
+test("un permiso inventado se rechaza al crear la aplicación", async () => {
+  await assert.rejects(() => crearApp("Mala", "mala", [], ["emitirtodo"]), /no existe/);
 });

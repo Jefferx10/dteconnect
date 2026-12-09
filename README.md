@@ -68,6 +68,55 @@ la llave sin que deje de ser la misma aplicación:
 curl -u admin:$DTE_LLAVE_ADMIN -X POST https://TU_DOMINIO/apps/1/llave
 ```
 
+## Permisos de cada aplicación
+
+| | Qué permite |
+|---|---|
+| `emitir` | Crear documentos y enviarlos al SII |
+| `consultar` | Ver lo emitido, su estado, su XML y su PDF |
+| `folios` | Pedirle folios nuevos al SII con el certificado guardado acá |
+
+Una aplicación sin permisos declarados tiene `emitir` y `consultar`: es lo que valía
+una llave antes de que existieran los permisos, y así las que ya estaban no dejaron
+de funcionar. Los permisos nuevos no se heredan — `folios` hay que darlo.
+
+```bash
+curl -u admin:$DTE_LLAVE_ADMIN -X POST https://TU_DOMINIO/apps \
+  -H "Content-Type: application/json" \
+  -d '{"nombre":"Odoo","usuario":"odoo","permisos":["folios"]}'
+```
+
+Esa llave pide folios y no puede emitir nada.
+
+## Folios
+
+Pedirle folios al SII no tiene API: se hace entrando a su sitio con el certificado
+digital y llenando formularios. Como el certificado ya vive acá cifrado, lo hace
+este servicio y los demás programas piden por la API, sin una copia del `.pfx` cada
+uno.
+
+```bash
+# pedir folios nuevos: el SII asigna el rango, nosotros decimos cuántos
+curl -u odoo:dte_… -X POST https://TU_DOMINIO/emisores/77961757-2/folios \
+  -H "Content-Type: application/json" \
+  -d '{"tipo":33,"cantidad":50,"destino":"entregar"}'
+
+# traer un rango que el SII ya autorizó antes
+curl -u odoo:dte_… -X POST https://TU_DOMINIO/emisores/77961757-2/folios/descargar \
+  -H "Content-Type: application/json" \
+  -d '{"tipo":33,"desde":101,"hasta":150,"fecha":"2026-12-09","destino":"guardar"}'
+```
+
+**`destino` es la decisión importante, y no admite las dos cosas:**
+
+- `guardar` — el rango queda en DTEConnect y lo usa su emisión. El XML **no** se
+  devuelve.
+- `entregar` — se devuelve el XML al que lo pidió y DTEConnect no se lo queda.
+
+Un mismo rango cargado en dos sistemas hace que los dos entreguen el mismo folio, y
+eso ante el SII no se arregla después: hay que anular documentos ya emitidos. Por
+eso `guardar` no devuelve el archivo, en vez de devolverlo con una advertencia.
+
 ## Qué emite hoy
 
 Facturas (33) y facturas exentas (34). Pedir cualquier otro tipo se rechaza **antes

@@ -19,20 +19,45 @@ import { ErrorDatos, NoExiste } from "./errores";
  * que es lo razonable cuando el dueño del servicio es el mismo de las aplicaciones.
  */
 
+/*
+ * Lo que una aplicación puede hacer.
+ *
+ * `emitir` y `consultar` son lo que siempre pudo cualquier llave. `folios` no: pedir
+ * folios consume rangos reales del SII, y un rango entregado no se devuelve, así que
+ * no puede venir incluido por el solo hecho de tener llave.
+ */
+export const PERMISOS = ["emitir", "consultar", "folios"] as const;
+export type Permiso = (typeof PERMISOS)[number];
+
+/** Lo que vale una llave sin permisos declarados: lo de antes, y nada nuevo. */
+const HEREDADOS: Permiso[] = ["emitir", "consultar"];
+
 export interface App {
   id: string;
   usuario: string;
   nombre: string;
   emisores: string[];
+  permisos: Permiso[];
   activo: boolean;
   creado: number;
   ultimoUso: number | null;
 }
 
-const CAMPOS = "id, usuario, nombre, emisores, activo, creado, ultimo_uso";
+/**
+ * ¿Esta aplicación puede hacer esto?
+ *
+ * Una lista vacía no es "ningún permiso" sino "los de antes": si significara
+ * ninguno, el día que se agregó esta columna Patiolo habría dejado de emitir. Lo que
+ * no hereda nadie son los permisos nuevos — para esos hay que decirlo.
+ */
+export const appPuede = (app: App, permiso: Permiso): boolean =>
+  (app.permisos.length ? app.permisos : HEREDADOS).includes(permiso);
+
+const CAMPOS = "id, usuario, nombre, emisores, permisos, activo, creado, ultimo_uso";
 
 const aApp = (f: any): App => ({
-  id: String(f.id), usuario: f.usuario, nombre: f.nombre, emisores: f.emisores || [], activo: f.activo,
+  id: String(f.id), usuario: f.usuario, nombre: f.nombre, emisores: f.emisores || [],
+  permisos: (f.permisos || []) as Permiso[], activo: f.activo,
   creado: new Date(f.creado).getTime(),
   ultimoUso: f.ultimo_uso ? new Date(f.ultimo_uso).getTime() : null,
 });
@@ -52,7 +77,7 @@ export async function listarApps(): Promise<App[]> {
 
 /** Crea una aplicación y devuelve su llave. Es la única vez que se puede ver. */
 export async function crearApp(
-  nombre: string, usuario: string, emisores: string[] = [],
+  nombre: string, usuario: string, emisores: string[] = [], permisos: string[] = [],
 ): Promise<{ app: App; llave: string }> {
   if (!nombre.trim()) throw new ErrorDatos("Falta el nombre de la aplicación.");
   const u = String(usuario || "").trim().toLowerCase();
@@ -61,12 +86,15 @@ export async function crearApp(
       "El usuario debe tener entre 3 y 32 caracteres: minúsculas, números, guion o guion bajo, empezando por letra o número.");
   }
   if (u === "admin") throw new ErrorDatos('El usuario "admin" está reservado para la llave de administración.');
+  const malo = permisos.find((x) => !PERMISOS.includes(x as Permiso));
+  if (malo) throw new ErrorDatos(`El permiso "${malo}" no existe. Son: ${PERMISOS.join(", ")}.`);
+
   const llave = nuevaLlaveApi();
   const r = await consulta(
-    `insert into apps (nombre, usuario, llave_hash, emisores) values ($1,$2,$3,$4)
+    `insert into apps (nombre, usuario, llave_hash, emisores, permisos) values ($1,$2,$3,$4,$5)
      on conflict do nothing
      returning ${CAMPOS}`,
-    [nombre.trim().slice(0, 80), u, hashLlaveApi(llave), emisores.map(rutPlano)],
+    [nombre.trim().slice(0, 80), u, hashLlaveApi(llave), emisores.map(rutPlano), permisos],
   );
   if (!r.length) throw new ErrorDatos(`Ya existe una aplicación con el usuario "${u}".`);
   return { app: aApp(r[0]), llave };
@@ -120,3 +148,12 @@ export async function appDeCredenciales(usuario: string, llave: string): Promise
 /** ¿Esta aplicación puede operar con este emisor? */
 export const appPuedeCon = (app: App, rut: string): boolean =>
   app.emisores.length === 0 || app.emisores.includes(rutPlano(rut));
+
+/** Cambia los permisos de una aplicación. */
+export async function permisosApp(id: string, permisos: string[]): Promise<Permiso[]> {
+  const malo = permisos.find((x) => !PERMISOS.includes(x as Permiso));
+  if (malo) throw new ErrorDatos(`El permiso "${malo}" no existe. Son: ${PERMISOS.join(", ")}.`);
+  const r = await consulta("update apps set permisos = $2 where id = $1 returning permisos", [id, permisos]);
+  if (!r.length) throw new NoExiste("Esa aplicación no existe.");
+  return r[0].permisos as Permiso[];
+}

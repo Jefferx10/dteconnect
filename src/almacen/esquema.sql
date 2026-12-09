@@ -152,6 +152,11 @@ update apps set usuario = 'app' || id where usuario is null;
 alter table apps alter column usuario set not null;
 create unique index if not exists apps_usuario_uniq on apps (lower(usuario));
 
+-- Qué puede hacer cada aplicación. Vacío significa lo de siempre —emitir y
+-- consultar—, para que las aplicaciones que ya existían sigan funcionando; los
+-- permisos nuevos, como pedir folios, hay que darlos uno por uno.
+alter table apps add column if not exists permisos text[] not null default '{}';
+
 -- ------------------------------------------------------------- bitácora
 
 -- Qué pidió cada aplicación y cómo le fue. Sirve para la etapa de

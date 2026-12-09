@@ -1,6 +1,6 @@
 import { IncomingMessage, ServerResponse } from "node:http";
 import { timingSafeEqual, createHash } from "node:crypto";
-import { App, appDeCredenciales, appPuedeCon } from "../almacen/apps";
+import { App, Permiso, appDeCredenciales, appPuede, appPuedeCon } from "../almacen/apps";
 
 /*
  * Un enrutador mínimo sobre el http de Node.
@@ -40,12 +40,20 @@ type Manejador = (c: Contexto) => Promise<unknown>;
  */
 type Guardia = "publica" | "app" | "lectura" | "admin";
 
-interface Ruta { metodo: string; partes: string[]; guardia: Guardia; manejador: Manejador }
+interface Ruta { metodo: string; partes: string[]; guardia: Guardia; permiso?: Permiso; manejador: Manejador }
 
 const rutas: Ruta[] = [];
 
-export function ruta(metodo: string, patron: string, guardia: Guardia, manejador: Manejador): void {
-  rutas.push({ metodo, partes: patron.split("/").filter(Boolean), guardia, manejador });
+/**
+ * Registra una ruta.
+ *
+ * `permiso` solo aplica a las rutas de aplicación: la llave de administración no lo
+ * necesita, porque con ella ya se pueden repartir permisos a quien sea.
+ */
+export function ruta(
+  metodo: string, patron: string, guardia: Guardia, manejador: Manejador, permiso?: Permiso,
+): void {
+  rutas.push({ metodo, partes: patron.split("/").filter(Boolean), guardia, permiso, manejador });
 }
 
 function calzar(metodo: string, camino: string): { r: Ruta; params: Record<string, string> } | null {
@@ -144,6 +152,9 @@ export async function atender(req: IncomingMessage, res: ServerResponse): Promis
         // Administración: no hay aplicación, y las rutas de lectura no la necesitan.
       } else {
         c.app = app;
+        if (r.permiso && !appPuede(app, r.permiso)) {
+          throw prohibido(`La aplicación ${app.usuario} no tiene el permiso "${r.permiso}".`);
+        }
         // Una aplicación limitada no opera con emisores que no son suyos.
         if (params.rut && !appPuedeCon(app, params.rut)) {
           throw prohibido(`La aplicación ${app.nombre} no tiene permitido operar con ese emisor.`);

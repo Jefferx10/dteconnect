@@ -3,8 +3,9 @@ import { appPuedeCon } from "../almacen/apps";
 import {
   listarEmisores, verEmisor, guardarEmisor, guardarCertificado, cargarCaf, activarEmisor,
 } from "../almacen/emisores";
-import { listarApps, crearApp, renovarLlave, activarApp } from "../almacen/apps";
+import { listarApps, crearApp, renovarLlave, activarApp, permisosApp } from "../almacen/apps";
 import { foliosDisponibles } from "../almacen/folios";
+import { pedir as pedirFoliosSii, descargar as descargarFoliosSii, Destino } from "../folios-sii";
 import { consulta } from "../almacen/db";
 import { ErrorDatos, NoExiste, SinFolios } from "../almacen/errores";
 import { emitir, verDocumento, xmlDocumento, listarDocumentos, actualizarEstado, datosImpresion, documentoPorFolio } from "../emision";
@@ -61,6 +62,30 @@ ruta("GET", "/emisores/:rut/folios", "lectura", async ({ params }) => {
   return { rut: e.rut, folios: await foliosDisponibles(e.rut) };
 });
 
+/*
+ * Pedir folios al SII, y bajar un rango ya autorizado.
+ *
+ * Van con la llave de aplicación y no con la de administración: la idea es que
+ * Odoo y los demás programas pidan folios sin que nadie tenga que repartirles el
+ * certificado. Pero no con cualquier llave: hace falta el permiso "folios", porque
+ * esto consume rangos reales y un rango entregado no vuelve.
+ *
+ * `destino` decide quién se queda el CAF. Está explicado en folios-sii.ts; lo que
+ * importa acá es que no hay opción de las dos cosas.
+ */
+const destinoDe = (v: unknown): Destino => (v === "entregar" ? "entregar" : "guardar");
+
+ruta("POST", "/emisores/:rut/folios", "app", async ({ params, cuerpo, app }) => comoHttp(() =>
+  pedirFoliosSii(params.rut, Number(cuerpo.tipo), Number(cuerpo.cantidad), destinoDe(cuerpo.destino), app!.usuario),
+), "folios");
+
+ruta("POST", "/emisores/:rut/folios/descargar", "app", async ({ params, cuerpo, app }) => comoHttp(() =>
+  descargarFoliosSii(params.rut, {
+    tipo: Number(cuerpo.tipo), desde: Number(cuerpo.desde), hasta: Number(cuerpo.hasta),
+    fecha: String(cuerpo.fecha || ""),
+  }, destinoDe(cuerpo.destino), app!.usuario),
+), "folios");
+
 ruta("POST", "/emisores", "admin", async ({ cuerpo }) => comoHttp(() => guardarEmisor(cuerpo)));
 
 ruta("POST", "/emisores/:rut/certificado", "admin", async ({ params, cuerpo }) =>
@@ -88,6 +113,7 @@ ruta("POST", "/apps", "admin", async ({ cuerpo }) => comoHttp(async () => {
   const { app, llave } = await crearApp(
     String(cuerpo.nombre || ""), String(cuerpo.usuario || ""),
     Array.isArray(cuerpo.emisores) ? cuerpo.emisores : [],
+    Array.isArray(cuerpo.permisos) ? cuerpo.permisos.map(String) : [],
   );
   return {
     ...app, llave, credencial: credencial(app.usuario, llave),
@@ -102,6 +128,10 @@ ruta("POST", "/apps/:id/llave", "admin", async ({ params }) => comoHttp(async ()
     aviso: "La llave anterior dejó de servir. Guarda esta ahora: no se vuelve a mostrar.",
   };
 }));
+
+ruta("POST", "/apps/:id/permisos", "admin", async ({ params, cuerpo }) => comoHttp(async () => ({
+  permisos: await permisosApp(params.id, Array.isArray(cuerpo.permisos) ? cuerpo.permisos.map(String) : []),
+})));
 
 ruta("POST", "/apps/:id/activo", "admin", async ({ params, cuerpo }) => comoHttp(async () => {
   await activarApp(params.id, cuerpo.activo === true);
@@ -127,7 +157,7 @@ ruta("POST", "/documentos", "app", async ({ app, cuerpo }) => comoHttp(async () 
     throw prohibido(`La aplicación ${app.nombre} no tiene permitido operar con ese emisor.`);
   }
   return emitir(app!.nombre, cuerpo);
-}));
+}), "emitir");
 
 ruta("GET", "/documentos", "app", async ({ consulta: q }) => ({
   documentos: await listarDocumentos({
@@ -136,13 +166,13 @@ ruta("GET", "/documentos", "app", async ({ consulta: q }) => ({
     desde: q.get("desde") || undefined,
     limite: Number(q.get("limite") || 100),
   }),
-}));
+}), "consultar");
 
 ruta("GET", "/documentos/:id", "app", async ({ params }) => {
   const d = await verDocumento(params.id);
   if (!d) throw noEncontrado(`No hay un documento con id ${params.id}.`);
   return d;
-});
+}, "consultar");
 
 /** El XML firmado, que es lo que se le entrega al receptor. */
 ruta("GET", "/documentos/:id/xml", "app", async ({ params, res }) => {
